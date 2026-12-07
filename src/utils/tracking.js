@@ -1,178 +1,173 @@
 // src/utils/tracking.js
-import { TELEGRAM_CONFIG } from "../config/emailConfig";
 
-// Timezone to country mapping (approximate - based on IANA timezone database)
-const TIMEZONE_TO_COUNTRY = {
-  "America/New_York": "🇺🇸 USA (Eastern)",
-  "America/Chicago": "🇺🇸 USA (Central)",
-  "America/Denver": "🇺🇸 USA (Mountain)",
-  "America/Los_Angeles": "🇺🇸 USA (Pacific)",
-  "America/Phoenix": "🇺🇸 USA (Arizona)",
-  "America/Toronto": "🇨🇦 Canada (Eastern)",
-  "America/Vancouver": "🇨🇦 Canada (Pacific)",
-  "Europe/London": "🇬🇧 United Kingdom",
-  "Europe/Paris": "🇫🇷 France",
-  "Europe/Berlin": "🇩🇪 Germany",
-  "Europe/Rome": "🇮🇹 Italy",
-  "Europe/Madrid": "🇪🇸 Spain",
-  "Europe/Amsterdam": "🇳🇱 Netherlands",
-  "Europe/Brussels": "🇧🇪 Belgium",
-  "Europe/Vienna": "🇦🇹 Austria",
-  "Europe/Stockholm": "🇸🇪 Sweden",
-  "Europe/Oslo": "🇳🇴 Norway",
-  "Europe/Copenhagen": "🇩🇰 Denmark",
-  "Europe/Helsinki": "🇫🇮 Finland",
-  "Europe/Warsaw": "🇵🇱 Poland",
-  "Europe/Prague": "🇨🇿 Czech Republic",
-  "Europe/Budapest": "🇭🇺 Hungary",
-  "Europe/Athens": "🇬🇷 Greece",
-  "Europe/Bucharest": "🇷🇴 Romania",
-  "Europe/Sofia": "🇧🇬 Bulgaria",
-  "Europe/Istanbul": "🇹🇷 Turkey",
-  "Europe/Moscow": "🇷🇺 Russia (Moscow)",
-  "Asia/Dubai": "🇦🇪 UAE",
-  "Asia/Kolkata": "🇮🇳 India",
-  "Asia/Mumbai": "🇮🇳 India",
-  "Asia/Delhi": "🇮🇳 India",
-  "Asia/Bangalore": "🇮🇳 India",
-  "Asia/Singapore": "🇸🇬 Singapore",
-  "Asia/Hong_Kong": "🇭🇰 Hong Kong",
-  "Asia/Shanghai": "🇨🇳 China",
-  "Asia/Tokyo": "🇯🇵 Japan",
-  "Asia/Seoul": "🇰🇷 South Korea",
-  "Australia/Sydney": "🇦🇺 Australia (Sydney)",
-  "Australia/Melbourne": "🇦🇺 Australia (Melbourne)",
-  "Australia/Brisbane": "🇦🇺 Australia (Brisbane)",
-  "Australia/Perth": "🇦🇺 Australia (Perth)",
-  "Pacific/Auckland": "🇳🇿 New Zealand",
-  "America/Sao_Paulo": "🇧🇷 Brazil",
-  "America/Mexico_City": "🇲🇽 Mexico",
-  "America/Argentina/Buenos_Aires": "🇦🇷 Argentina",
-  "Africa/Johannesburg": "🇿🇦 South Africa",
-  "Africa/Cairo": "🇪🇬 Egypt",
-  "Africa/Lagos": "🇳🇬 Nigeria",
-  "Africa/Nairobi": "🇰🇪 Kenya",
-};
+const SESSION_TRACKED_KEY = "visitor_tracked";
+const SESSION_START_KEY = "visitor_session_start";
+const SESSION_ATTRIBUTION_KEY = "visitor_attribution";
 
-/**
- * Get visitor's approximate location based on timezone
- */
-const getLocationFromTimezone = () => {
+function getSessionStart() {
   try {
-    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const country = TIMEZONE_TO_COUNTRY[timezone] || `🌍 ${timezone}`;
-    const offset = new Date().getTimezoneOffset();
-    const offsetHours = Math.abs(offset / 60);
-    const offsetSign = offset > 0 ? "-" : "+";
-    const utcOffset = `UTC${offsetSign}${offsetHours}`;
+    const existing = Number(sessionStorage.getItem(SESSION_START_KEY));
+    if (Number.isFinite(existing) && existing > 0) return existing;
+    const now = Date.now();
+    sessionStorage.setItem(SESSION_START_KEY, String(now));
+    return now;
+  } catch {
+    return Date.now();
+  }
+}
+
+function getAttribution() {
+  const params = new URLSearchParams(window.location.search);
+  const current = {
+    source: params.get("source") || "",
+    utm: {
+      source: params.get("utm_source") || "",
+      medium: params.get("utm_medium") || "",
+      campaign: params.get("utm_campaign") || "",
+      term: params.get("utm_term") || "",
+      content: params.get("utm_content") || "",
+    },
+    referrer: document.referrer || "",
+  };
+
+  try {
+    const savedRaw = sessionStorage.getItem(SESSION_ATTRIBUTION_KEY);
+    if (savedRaw) {
+      const saved = JSON.parse(savedRaw);
+      return {
+        source: current.source || saved.source || current.utm.source || saved.utm?.source || "Direct",
+        utm: {
+          source: current.utm.source || saved.utm?.source || "",
+          medium: current.utm.medium || saved.utm?.medium || "",
+          campaign: current.utm.campaign || saved.utm?.campaign || "",
+          term: current.utm.term || saved.utm?.term || "",
+          content: current.utm.content || saved.utm?.content || "",
+        },
+        referrer: saved.referrer || current.referrer,
+      };
+    }
+    sessionStorage.setItem(SESSION_ATTRIBUTION_KEY, JSON.stringify(current));
+  } catch {
+    // Ignore storage failures in restricted browsing modes.
+  }
+
+  return {
+    source: current.source || current.utm.source || "Direct",
+    utm: current.utm,
+    referrer: current.referrer,
+  };
+}
+
+function getTimezoneInfo() {
+  try {
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    const offsetMinutes = -new Date().getTimezoneOffset();
+    const sign = offsetMinutes >= 0 ? "+" : "-";
+    const absMinutes = Math.abs(offsetMinutes);
+    const hours = Math.floor(absMinutes / 60);
+    const mins = absMinutes % 60;
+    const utcOffset = mins
+      ? `UTC${sign}${hours}:${String(mins).padStart(2, "0")}`
+      : `UTC${sign}${hours}`;
 
     return {
       timezone,
-      country,
       utcOffset,
+      localTime: new Date().toLocaleString(),
     };
-  } catch (error) {
-    return {
-      timezone: "Unknown",
-      country: "🌍 Unknown",
-      utcOffset: "Unknown",
-    };
+  } catch {
+    return { timezone: "", utcOffset: "", localTime: "" };
   }
-};
+}
 
-/**
- * Get browser and device information
- */
-const getBrowserInfo = () => {
-  const ua = navigator.userAgent;
-  let browser = "Unknown";
-  let device = "Desktop";
+export function collectVisitorMetadata() {
+  const sessionStart = getSessionStart();
+  const attribution = getAttribution();
+  const tz = getTimezoneInfo();
+  const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  const connection = conn
+    ? [
+        conn.effectiveType || "",
+        typeof conn.downlink === "number" ? `${conn.downlink}Mbps` : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : "";
 
-  // Detect browser
-  if (ua.includes("Chrome") && !ua.includes("Edg")) browser = "Chrome";
-  else if (ua.includes("Safari") && !ua.includes("Chrome")) browser = "Safari";
-  else if (ua.includes("Firefox")) browser = "Firefox";
-  else if (ua.includes("Edg")) browser = "Edge";
+  let colorScheme = "";
+  try {
+    colorScheme = window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  } catch {
+    colorScheme = "";
+  }
 
-  // Detect device type
-  if (/mobile/i.test(ua)) device = "Mobile";
-  else if (/tablet/i.test(ua)) device = "Tablet";
+  let theme = "";
+  try {
+    theme = localStorage.getItem("theme") || "dark";
+  } catch {
+    theme = "";
+  }
 
-  return { browser, device };
-};
+  return {
+    source: attribution.source,
+    utm: attribution.utm,
+    referrer: attribution.referrer,
+    pageUrl: window.location.href,
+    path: `${window.location.pathname}${window.location.search}`,
+    timezone: tz.timezone,
+    utcOffset: tz.utcOffset,
+    localTime: tz.localTime,
+    language: navigator.language || "",
+    languages: Array.isArray(navigator.languages) ? navigator.languages.slice(0, 3) : [],
+    screen: `${window.screen.width}x${window.screen.height}`,
+    dpr: Number(window.devicePixelRatio) || 1,
+    viewport: `${window.innerWidth}x${window.innerHeight}`,
+    platform: navigator.userAgentData?.platform || navigator.platform || "",
+    cores: typeof navigator.hardwareConcurrency === "number" ? navigator.hardwareConcurrency : null,
+    memory: typeof navigator.deviceMemory === "number" ? navigator.deviceMemory : null,
+    touchPoints: typeof navigator.maxTouchPoints === "number" ? navigator.maxTouchPoints : null,
+    connection,
+    colorScheme,
+    theme,
+    webdriver: Boolean(navigator.webdriver),
+    timeOnPageSec: Math.max(0, Math.round((Date.now() - sessionStart) / 1000)),
+  };
+}
 
-/**
- * Send visitor tracking notification to Telegram
- * @param {string} source - The source parameter from URL
- */
-export const sendTelegramNotification = async (source) => {
-  const location = getLocationFromTimezone();
-  const { browser, device } = getBrowserInfo();
-  const localTime = new Date().toLocaleString();
-
-  const message = `🚀 New Visitor Alert!
-
-📍 Location: ${location.country}
-🕐 Timezone: ${location.timezone} (${location.utcOffset})
-⏰ Local Time: ${localTime}
-
-🔗 Source: ${source}
-💻 Device: ${device}
-🌐 Browser: ${browser}
-
----
-Visit logged successfully! 🎉`;
+export const trackVisitorSource = () => {
+  if (navigator.webdriver) return;
 
   try {
-    const response = await fetch(
-      `https://api.telegram.org/bot${TELEGRAM_CONFIG.BOT_TOKEN}/sendMessage`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: TELEGRAM_CONFIG.CHAT_ID,
-          text: message,
-        }),
-      },
-    );
-
-    const data = await response.json();
-    if (!data.ok) throw new Error(data.description || "Telegram API error");
-    return data;
-  } catch (error) {
-    console.error("Error sending Telegram message:", error);
-    throw error;
-  }
-};
-
-/**
- * Track visitor source from URL parameters
- * Should be called once when the app loads
- */
-export const trackVisitorSource = () => {
-  // Check if tracking already happened in this session
-  const sessionKey = "visitor_tracked";
-  if (sessionStorage.getItem(sessionKey)) {
-    console.log("Visitor already tracked in this session");
+    if (sessionStorage.getItem(SESSION_TRACKED_KEY)) return;
+    sessionStorage.setItem(SESSION_TRACKED_KEY, "true");
+  } catch {
     return;
   }
 
-  const queryParams = new URLSearchParams(window.location.search);
-  const sourceParam = queryParams.get("source") ?? "Direct visit";
+  const metadata = collectVisitorMetadata();
 
-  // Mark as tracked immediately to prevent duplicates
-  sessionStorage.setItem(sessionKey, "true");
-
-  sendTelegramNotification(sourceParam)
-    .then(() => {
-      // Remove the query parameter from the URL
-      const url = new URL(window.location);
-      url.searchParams.delete("source");
-      window.history.replaceState({}, document.title, url);
+  fetch("/api/track", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(metadata),
+    keepalive: true,
+  })
+    .then((response) => {
+      if (!response.ok) throw new Error(`Track API error (${response.status})`);
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("source")) {
+        url.searchParams.delete("source");
+        window.history.replaceState({}, document.title, url);
+      }
     })
     .catch((error) => {
       console.error("Failed to track visitor:", error);
-      // Remove the flag if sending failed so it can retry
-      sessionStorage.removeItem(sessionKey);
+      try {
+        sessionStorage.removeItem(SESSION_TRACKED_KEY);
+      } catch {
+        // Ignore storage error.
+      }
     });
 };

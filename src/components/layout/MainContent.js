@@ -1,24 +1,105 @@
 // src/components/MainContent.js
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import "./MainContent.css";
 import ExperienceCard from "../cards/ExperienceCard";
 import ProjectCard from "../cards/ProjectCard";
 import CertificationsSection from "../certifications/CertificationsSection";
 import ArcusHero from "./ArcusHero";
-import { sendEmail } from "../../utils/emailService";
+import { sendEmail, verifyContactSubmission } from "../../utils/emailService";
+import { collectVisitorMetadata } from "../../utils/tracking";
+import { TURNSTILE_SITE_KEY } from "../../config/emailConfig";
 import { useData } from "../../context/DataContext";
 import Section from "./Section";
 import { SECTION_OBSERVER_OPTIONS } from "../../config/constants";
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 const MainContent = ({ onSectionChange }) => {
   const [activeSection, setActiveSection] = useState("about");
   const [showEarlierWork, setShowEarlierWork] = useState(false);
   const { experience, projects } = useData();
 
-  // Contact form state
-  const [formData, setFormData] = useState({ name: "", email: "", message: "" });
-  const [submitStatus, setSubmitStatus] = useState("idle"); // idle, loading, success, error
+  const [formData, setFormData] = useState({
+    name: "",
+    email: "",
+    message: "",
+    website: "",
+  });
+  const [submitStatus, setSubmitStatus] = useState("idle");
   const [submitMessage, setSubmitMessage] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileError, setTurnstileError] = useState("");
+
+  const turnstileContainerRef = useRef(null);
+  const turnstileWidgetIdRef = useRef(null);
+  const formLoadedAtRef = useRef(Date.now());
+
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY) return undefined;
+
+    let cancelled = false;
+    let pollTimer = null;
+
+    const renderWidget = () => {
+      if (
+        cancelled ||
+        !turnstileContainerRef.current ||
+        turnstileWidgetIdRef.current !== null ||
+        !window.turnstile
+      ) {
+        return false;
+      }
+
+      turnstileWidgetIdRef.current = window.turnstile.render(
+        turnstileContainerRef.current,
+        {
+          sitekey: TURNSTILE_SITE_KEY,
+          action: "contact",
+          theme: "auto",
+          callback: (token) => {
+            setTurnstileToken(token);
+            setTurnstileError("");
+          },
+          "expired-callback": () => {
+            setTurnstileToken("");
+          },
+          "error-callback": () => {
+            setTurnstileToken("");
+            setTurnstileError(
+              "Verification widget failed to load. Please refresh the page and try again.",
+            );
+          },
+        },
+      );
+      return true;
+    };
+
+    if (!renderWidget()) {
+      let attempts = 0;
+      pollTimer = window.setInterval(() => {
+        attempts += 1;
+        if (renderWidget()) {
+          window.clearInterval(pollTimer);
+          pollTimer = null;
+        } else if (attempts >= 75) {
+          window.clearInterval(pollTimer);
+          pollTimer = null;
+          setTurnstileError(
+            "Verification widget could not load. Please disable blockers or refresh and try again.",
+          );
+        }
+      }, 200);
+    }
+
+    return () => {
+      cancelled = true;
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (turnstileWidgetIdRef.current !== null && window.turnstile) {
+        window.turnstile.remove(turnstileWidgetIdRef.current);
+        turnstileWidgetIdRef.current = null;
+      }
+    };
+  }, []);
 
   const handleFormChange = (e) => {
     const { name, value } = e.target;
@@ -27,9 +108,31 @@ const MainContent = ({ onSectionChange }) => {
 
   const handleContactSubmit = async (e) => {
     e.preventDefault();
-    if (!formData.name.trim() || !formData.email.trim() || !formData.message.trim()) {
+    const trimmedName = formData.name.trim();
+    const trimmedEmail = formData.email.trim();
+    const trimmedMessage = formData.message.trim();
+
+    if (trimmedName.length < 2) {
       setSubmitStatus("error");
-      setSubmitMessage("Please fill out all fields before sending.");
+      setSubmitMessage("Please enter your name (at least 2 characters).");
+      return;
+    }
+
+    if (!EMAIL_RE.test(trimmedEmail)) {
+      setSubmitStatus("error");
+      setSubmitMessage("Please enter a valid email address.");
+      return;
+    }
+
+    if (trimmedMessage.length < 10) {
+      setSubmitStatus("error");
+      setSubmitMessage("Please enter a message of at least 10 characters.");
+      return;
+    }
+
+    if (!turnstileToken) {
+      setSubmitStatus("error");
+      setSubmitMessage("Please complete the human verification challenge first.");
       return;
     }
 
@@ -37,18 +140,47 @@ const MainContent = ({ onSectionChange }) => {
     setSubmitMessage("");
 
     try {
-      const result = await sendEmail(formData);
+      await verifyContactSubmission({
+        name: trimmedName,
+        email: trimmedEmail,
+        message: trimmedMessage,
+        website: formData.website,
+        turnstileToken,
+        elapsedMs: Date.now() - formLoadedAtRef.current,
+        clientMeta: collectVisitorMetadata(),
+      });
+
+      const result = await sendEmail({
+        name: trimmedName,
+        email: trimmedEmail,
+        message: trimmedMessage,
+      });
+
       if (result.status === 200) {
         setSubmitStatus("success");
-        setSubmitMessage("Thank you for reaching out. Your message has been sent successfully, and I will get back to you shortly.");
-        setFormData({ name: "", email: "", message: "" });
+        setSubmitMessage(
+          "Thank you for reaching out. Your message has been sent successfully, and I will get back to you shortly.",
+        );
+        setFormData({ name: "", email: "", message: "", website: "" });
+        formLoadedAtRef.current = Date.now();
       } else {
         setSubmitStatus("error");
-        setSubmitMessage("We encountered an issue sending your message. Please try again later.");
+        setSubmitMessage(
+          "We encountered an issue sending your message. Please try again later.",
+        );
       }
     } catch (error) {
       setSubmitStatus("error");
-      setSubmitMessage("We encountered an issue sending your message. Please try again later.");
+      setSubmitMessage(
+        error?.message ||
+          "We encountered an issue sending your message. Please try again later.",
+      );
+    } finally {
+      // Turnstile tokens are single-use; reset after every submission attempt.
+      if (turnstileWidgetIdRef.current !== null && window.turnstile) {
+        window.turnstile.reset(turnstileWidgetIdRef.current);
+      }
+      setTurnstileToken("");
     }
   };
 
@@ -194,6 +326,18 @@ const MainContent = ({ onSectionChange }) => {
           and I'll get back to you fast.
         </p>
         <form id="contact-form" className="flex flex-col gap-2 p-medium" onSubmit={handleContactSubmit}>
+          <div className="hp-field" aria-hidden="true">
+            <label htmlFor="website">Website</label>
+            <input
+              type="text"
+              id="website"
+              name="website"
+              value={formData.website}
+              onChange={handleFormChange}
+              tabIndex={-1}
+              autoComplete="off"
+            />
+          </div>
           <input
             type="text"
             id="name"
@@ -201,6 +345,8 @@ const MainContent = ({ onSectionChange }) => {
             value={formData.name}
             onChange={handleFormChange}
             placeholder="Your Name"
+            minLength={2}
+            maxLength={100}
             required
             className="p-small m-small rounded"
           />
@@ -211,6 +357,7 @@ const MainContent = ({ onSectionChange }) => {
             value={formData.email}
             onChange={handleFormChange}
             placeholder="Your Email"
+            maxLength={254}
             required
             className="p-small m-small rounded"
           />
@@ -221,24 +368,41 @@ const MainContent = ({ onSectionChange }) => {
             onChange={handleFormChange}
             rows="5"
             placeholder="Your Message"
+            minLength={10}
+            maxLength={5000}
             required
             className="p-small m-small rounded"
           ></textarea>
-          
+
+          {TURNSTILE_SITE_KEY && (
+            <div className="turnstile-wrapper">
+              <div ref={turnstileContainerRef} />
+            </div>
+          )}
+
+          {turnstileError && (
+            <div className="contact-status error" role="alert">
+              {turnstileError}
+            </div>
+          )}
+
           {submitStatus === "success" && (
-            <div className="text-green-500 m-small p-small rounded bg-green-500/10 border border-green-500/20">
+            <div className="contact-status success" role="status">
               {submitMessage}
             </div>
           )}
           {submitStatus === "error" && (
-            <div className="text-red-500 m-small p-small rounded bg-red-500/10 border border-red-500/20">
+            <div className="contact-status error" role="alert">
               {submitMessage}
             </div>
           )}
 
           <button
             type="submit"
-            disabled={submitStatus === "loading"}
+            disabled={
+              submitStatus === "loading" ||
+              (Boolean(TURNSTILE_SITE_KEY) && !turnstileToken)
+            }
             className="rounded disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {submitStatus === "loading" ? "Sending..." : "Send"}

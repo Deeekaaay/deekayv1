@@ -92,8 +92,48 @@
   transition: background var(--transition-normal);
 }
 
-#contact-form button:hover {
+#contact-form button:hover:not(:disabled) {
   background: var(--cards-text-background-hover);
+}
+
+#contact-form button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.hp-field {
+  position: absolute;
+  left: -10000px;
+  top: auto;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.turnstile-wrapper {
+  margin-top: var(--spacing-small);
+  min-height: 65px;
+}
+
+.contact-status {
+  padding: var(--spacing-small) var(--spacing-medium);
+  border-radius: var(--radius-small);
+  font-size: var(--font-size-small);
+  line-height: 1.5;
+}
+
+.contact-status.success {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.1);
+  border: 1px solid rgba(74, 222, 128, 0.25);
+}
+
+.contact-status.error {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.1);
+  border: 1px solid rgba(248, 113, 113, 0.25);
 }
 
 @media (max-width: 850px) {
